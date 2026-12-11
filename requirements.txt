@@ -1,0 +1,6 @@
+# Long-connection transport (default). Needed for lark-oapi's WebSocket client.
+lark-oapi>=1.9,<2
+
+# Only needed when FEISHU_ENCRYPT_KEY is set (legacy HTTP callback, AES-256-CBC
+# event decryption). The WebSocket path does not use it.
+cryptography>=41,<48

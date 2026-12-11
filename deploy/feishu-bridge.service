@@ -1,0 +1,41 @@
+[Unit]
+Description=feishu-bridge (Feishu long connection <-> Multica)
+Documentation=file:/opt/feishu-bridge/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=feishu-bridge
+Group=feishu-bridge
+WorkingDirectory=/opt/feishu-bridge
+
+# Secrets and per-host settings live here; root-owned, mode 0600.
+# Includes FEISHU_APP_SECRET and MULTICA_CLI_PATH.
+EnvironmentFile=/etc/feishu-bridge/bridge.env
+# The multica CLI keeps its credential in $HOME/.config/multica (or $XDG_CONFIG_HOME).
+Environment=HOME=/var/lib/feishu-bridge
+
+ExecStart=/opt/feishu-bridge/.venv/bin/python -m bridge
+
+# Long-connection mode: starts even when the network is not up yet, the
+# in-process reconnect loop backs off up to WS_BACKOFF_MAX_SECONDS (30s).
+Restart=always
+RestartSec=3
+
+# Log to a file that logrotate owns (copytruncate, see logrotate-feishu-bridge.conf).
+StandardOutput=append:/var/log/feishu-bridge/bridge.log
+StandardError=append:/var/log/feishu-bridge/bridge.log
+SyslogIdentifier=feishu-bridge
+
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# Writable paths: sqlite state, multica CLI config/state, logs.
+ReadWritePaths=/var/lib/feishu-bridge /var/log/feishu-bridge
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

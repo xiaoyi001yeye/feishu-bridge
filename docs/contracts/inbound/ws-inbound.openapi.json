@@ -1,0 +1,251 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "feishu-bridge (inbound)",
+    "version": "0.1.0",
+    "description": "飞书 ⇄ Multica 双向中转：入站群消息建 issue，出站内部推送发飞书群。"
+  },
+  "servers": [{ "url": "http://127.0.0.1:8080" }],
+  "tags": [{ "name": "feishu" }, { "name": "internal" }, { "name": "ops" }],
+  "paths": {
+    "/feishu/event": {
+      "post": {
+        "tags": ["feishu"],
+        "summary": "飞书事件订阅回调",
+        "description": "配置 FEISHU_ENCRYPT_KEY 后必须携带 X-Lark-Request-Timestamp / X-Lark-Request-Nonce / X-Lark-Signature。必须在 3 秒内返回 200，ack 与建单在后台执行。",
+        "operationId": "receiveFeishuEvent",
+        "parameters": [
+          { "name": "X-Lark-Request-Timestamp", "in": "header", "required": false, "schema": { "type": "string" } },
+          { "name": "X-Lark-Request-Nonce", "in": "header", "required": false, "schema": { "type": "string" } },
+          { "name": "X-Lark-Signature", "in": "header", "required": false, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/FeishuEventEnvelope" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "受理、重复、忽略，或 URL 校验成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/UrlVerificationResponse" },
+                    { "$ref": "#/components/schemas/EventAck" }
+                  ]
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/EventBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/internal/notify": {
+      "post": {
+        "tags": ["internal"],
+        "summary": "推送消息到飞书群",
+        "operationId": "notifyFeishuChat",
+        "security": [{ "notifyToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotifyRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "发送成功（飞书已返回 message_id）",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotifyOk" } } }
+          },
+          "400": {
+            "description": "text 为空或 JSON 非法",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotifyError" } } }
+          },
+          "401": {
+            "description": "Bearer token 缺失或错误",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotifyError" } } }
+          },
+          "403": {
+            "description": "chat_id 不在白名单",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotifyError" } } }
+          },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "502": {
+            "description": "飞书发送失败（含权限错误、限流重试耗尽）",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotifyError" } } }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": ["ops"],
+        "summary": "存活检查",
+        "operationId": "healthz",
+        "responses": {
+          "200": {
+            "description": "进程存活",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "notifyToken": { "type": "http", "scheme": "bearer", "bearerFormat": "opaque" }
+    },
+    "schemas": {
+      "FeishuEventEnvelope": {
+        "type": "object",
+        "description": "URL 校验、明文 v2 事件或 {\"encrypt\":\"...\"} 密文信封三选一",
+        "properties": {
+          "type": { "type": "string", "enum": ["url_verification"] },
+          "challenge": { "type": "string" },
+          "token": { "type": "string" },
+          "encrypt": { "type": "string", "description": "base64(AES-256-CBC(JSON))" },
+          "schema": { "type": "string", "example": "2.0" },
+          "header": { "$ref": "#/components/schemas/EventHeader" },
+          "event": { "$ref": "#/components/schemas/MessageEvent" }
+        }
+      },
+      "EventHeader": {
+        "type": "object",
+        "required": ["event_id", "event_type", "token"],
+        "properties": {
+          "event_id": { "type": "string" },
+          "event_type": { "type": "string", "example": "im.message.receive_v1" },
+          "token": { "type": "string" },
+          "create_time": { "type": "string" }
+        }
+      },
+      "MessageEvent": {
+        "type": "object",
+        "properties": {
+          "sender": {
+            "type": "object",
+            "properties": {
+              "sender_id": { "type": "object", "properties": { "open_id": { "type": "string" } } },
+              "sender_type": { "type": "string", "enum": ["user", "app"] }
+            }
+          },
+          "message": {
+            "type": "object",
+            "required": ["chat_id", "message_id", "message_type"],
+            "properties": {
+              "chat_id": { "type": "string" },
+              "message_id": { "type": "string" },
+              "message_type": { "type": "string", "example": "text" },
+              "content": { "type": "string", "description": "JSON 字符串，文本消息为 {\"text\":\"...\"}" },
+              "mentions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": { "type": "string", "example": "@_user_1" },
+                    "name": { "type": "string" },
+                    "id": { "type": "object", "properties": { "open_id": { "type": "string" } } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "UrlVerificationResponse": {
+        "type": "object",
+        "required": ["challenge"],
+        "properties": { "challenge": { "type": "string" } }
+      },
+      "EventAck": {
+        "type": "object",
+        "required": ["code"],
+        "properties": {
+          "code": { "type": "integer", "example": 0 },
+          "msg": { "type": "string" }
+        }
+      },
+      "NotifyRequest": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string", "description": "纯文本正文，建议 ≤20 行" },
+          "chat_id": { "type": "string", "description": "缺省为白名单内字典序第一个群" },
+          "link": { "type": "string", "description": "附在正文末尾；正文已含则不重复追加" }
+        }
+      },
+      "NotifyOk": {
+        "type": "object",
+        "required": ["ok", "message_id"],
+        "properties": { "ok": { "type": "boolean" }, "message_id": { "type": "string" } }
+      },
+      "NotifyError": {
+        "type": "object",
+        "required": ["ok", "error"],
+        "properties": {
+          "ok": { "type": "boolean", "example": false },
+          "error": {
+            "type": "object",
+            "required": ["code"],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "unauthorized",
+                  "text_required",
+                  "invalid_json",
+                  "chat_not_allowed",
+                  "body_too_large",
+                  "feishu_send_failed"
+                ]
+              },
+              "detail": { "type": "string" },
+              "feishu_code": { "type": "integer", "nullable": true }
+            }
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "service": { "type": "string" },
+          "version": { "type": "string" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": { "code": { "type": "integer" }, "msg": { "type": "string" }, "error": { "type": "string" } }
+      }
+    },
+    "responses": {
+      "EventBadRequest": {
+        "description": "非法 JSON、空 body、解密失败",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Unauthorized": {
+        "description": "验签失败或 verify token 不匹配",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Forbidden": {
+        "description": "verify token 不匹配",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "TooLarge": {
+        "description": "请求体超过 1 MiB",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Unavailable": {
+        "description": "进程正在关闭",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      }
+    }
+  }
+}
